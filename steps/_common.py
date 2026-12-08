@@ -1,9 +1,11 @@
 """Shared bits for the four starter steps: paths, metadata stamped into every result file, JSON I/O."""
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import time
@@ -14,6 +16,22 @@ sys.path.insert(0, str(ROOT))
 RESULTS = ROOT / "results"
 SUBMISSION = ROOT / "submission"
 MODELS = Path(os.environ.get("N22_MODELS", ROOT / "models"))
+
+
+class _MemoryStatusEx(ctypes.Structure):
+    """Win32 MEMORYSTATUSEX buffer for GlobalMemoryStatusEx."""
+
+    _fields_ = [
+        ("dwLength", ctypes.c_ulong),
+        ("dwMemoryLoad", ctypes.c_ulong),
+        ("ullTotalPhys", ctypes.c_ulonglong),
+        ("ullAvailPhys", ctypes.c_ulonglong),
+        ("ullTotalPageFile", ctypes.c_ulonglong),
+        ("ullAvailPageFile", ctypes.c_ulonglong),
+        ("ullTotalVirtual", ctypes.c_ulonglong),
+        ("ullAvailVirtual", ctypes.c_ulonglong),
+        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+    ]
 
 
 def machine() -> dict:
@@ -35,11 +53,45 @@ def machine() -> dict:
             gpu = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"], capture_output=True, text=True)
             if gpu.returncode == 0 and gpu.stdout.strip():
                 info["gpu"] = gpu.stdout.strip().splitlines()[0]
+        elif platform.system() == "Windows":
+            info["chip"] = platform.processor()
+            mem = _MemoryStatusEx()
+            mem.dwLength = ctypes.sizeof(_MemoryStatusEx)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)):
+                info["ram_gb"] = round(mem.ullTotalPhys / 2**30)
+            try:
+                gpu = subprocess.run(
+                    ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+                )
+                if gpu.returncode == 0 and gpu.stdout.strip():
+                    info["gpu"] = gpu.stdout.strip().splitlines()[0]
+            except Exception:  # noqa: BLE001 - optional GPU query
+                pass
         else:
             info["chip"] = platform.processor()
     except Exception:  # noqa: BLE001 - metadata is best effort
         pass
     return info
+
+
+def _redact_paths(text: str) -> str:
+    """Replace absolute ROOT and home directory strings in JSON output."""
+    flags = re.IGNORECASE if os.name == "nt" else 0
+    root_prefixes = [json.dumps(ROOT.as_posix())[1:-1] + "/"]
+    root_bares = [json.dumps(ROOT.as_posix())[1:-1]]
+    home_variants = [json.dumps(Path.home().as_posix())[1:-1]]
+    if os.name == "nt":
+        root_prefixes.insert(0, json.dumps(str(ROOT))[1:-1] + "\\\\")
+        root_bares.insert(0, json.dumps(str(ROOT))[1:-1])
+        home_variants.insert(0, json.dumps(str(Path.home()))[1:-1])
+    for prefix in root_prefixes:
+        text = re.sub(re.escape(prefix), "", text, flags=flags)
+    for bare in root_bares:
+        text = re.sub(re.escape(bare), ".", text, flags=flags)
+    for home in home_variants:
+        text = re.sub(re.escape(home), "~", text, flags=flags)
+    return text
 
 
 def stamp(engine: str, **extra) -> dict:
@@ -49,9 +101,7 @@ def stamp(engine: str, **extra) -> dict:
 def save(name: str, data: dict) -> Path:
     RESULTS.mkdir(exist_ok=True)
     p = RESULTS / name
-    text = json.dumps(data, ensure_ascii=False, indent=1)
-    # results/ gets committed: write the lab folder as "." and the home folder as "~", so no username leaks.
-    text = text.replace(json.dumps(str(ROOT))[1:-1] + "/", "").replace(json.dumps(str(Path.home()))[1:-1], "~")
+    text = _redact_paths(json.dumps(data, ensure_ascii=False, indent=1))
     p.write_text(text, encoding="utf-8")
     print(f"→ {p.relative_to(ROOT)}")
     return p

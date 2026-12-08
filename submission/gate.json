@@ -1,6 +1,6 @@
 {
- "max_mean_kld": null,
- "min_same_top_pct": null,
- "max_vi_drop_pts": null,
- "why": ""
+ "max_mean_kld": 0.10,
+ "min_same_top_pct": 85,
+ "max_vi_drop_pts": 5,
+ "why": "Model Qwen3-0.6B (chọn để vừa 4 GiB VRAM GTX 1650 Max-Q / 8 GB RAM trên Windows) nhạy hơn khi lượng tử hoá 4-bit nên nới ngưỡng phân phối (KLD <= 0.10, top-1 >= 85%), nhưng giữ chặt giới hạn sụt giảm tác vụ tiếng Việt tối đa 5 điểm % (1-2/30 câu) so với bản BF16."
 }
